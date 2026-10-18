@@ -22,7 +22,7 @@ func (r *Repository) SyncIndex(ctx context.Context, idx IndexDefinition) (create
 		return false, fmt.Errorf("couch: index %q must define at least one field", idx.Name)
 	}
 
-	indexes, err := r.client.DB().GetIndexes(ctx)
+	indexes, err := r.db.GetIndexes(ctx)
 	if err != nil {
 		return false, fmt.Errorf("couch: GetIndexes: %w", err)
 	}
@@ -36,7 +36,7 @@ func (r *Repository) SyncIndex(ctx context.Context, idx IndexDefinition) (create
 	payload := map[string]any{
 		"fields": idx.Fields,
 	}
-	if err := r.client.DB().CreateIndex(ctx, idx.DDoc, idx.Name, payload); err != nil {
+	if err := r.db.CreateIndex(ctx, idx.DDoc, idx.Name, payload); err != nil {
 		return false, fmt.Errorf("couch: CreateIndex(%q): %w", idx.Name, err)
 	}
 	return true, nil

@@ -1,0 +1,15 @@
+"""A note document: { "type": "note", "title": "...", "tags": [...], "created_at": "..." }"""
+type Note @collection(type: "note") {
+  id: ID!
+  title: String!
+  body: String
+  tags: [String!]!
+  createdAt: String     # read from created_at automatically
+}
+
+extend type Query {
+  note(id: ID!): Note @get
+  notes(tag: String, limit: Int = 50): [Note!]!
+    @find(selector: "{\"tags\": {\"$elemMatch\": {\"$eq\": \"$tag\"}}}")
+  notesByTag(tag: String!): [Note!]! @view(name: "notes/by_tag", key: "$tag", includeDocs: true)
+}

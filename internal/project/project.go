@@ -27,6 +27,16 @@ const DefaultFile = "couchgraph.yaml"
 type Project struct {
 	Dir string `yaml:"-"`
 
+	// Name identifies the project when it is served next to others: its API
+	// is mounted at /<name>/query. Defaults to the project directory name.
+	Name string `yaml:"name"`
+
+	// Projects turns this file into a workspace root: each entry is a project
+	// directory (holding a couchgraph.yaml) or a project file path, relative to
+	// this file. Every project keeps its own database, schema, design docs and
+	// indexes; the root's couchdb, server and auth settings are their defaults.
+	Projects []string `yaml:"projects"`
+
 	CouchDB struct {
 		URL      string `yaml:"url"`
 		User     string `yaml:"user"`
@@ -86,6 +96,57 @@ func Load(path string) (*Project, error) {
 		p.DesignDocs.Sync = "on-start"
 	}
 	return &p, nil
+}
+
+// IsWorkspace reports whether the file lists sub-projects instead of
+// describing a single API.
+func (p *Project) IsWorkspace() bool { return len(p.Projects) > 0 }
+
+// Children loads the sub-projects listed under "projects". Names default to the
+// project directory name and must be unique.
+func (p *Project) Children() ([]*Project, error) {
+	seen := map[string]string{}
+	out := make([]*Project, 0, len(p.Projects))
+	for _, entry := range p.Projects {
+		path := entry
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(p.Dir, path)
+		}
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			path = filepath.Join(path, DefaultFile)
+		}
+		child, err := Load(path)
+		if err != nil {
+			return nil, err
+		}
+		if child.IsWorkspace() {
+			return nil, fmt.Errorf("project: %s: nested workspaces are not supported", p.rel(path))
+		}
+		if child.Name == "" {
+			child.Name = filepath.Base(child.Dir)
+		}
+		if !validName(child.Name) {
+			return nil, fmt.Errorf("project: %s: name %q must match [A-Za-z0-9_-]+", p.rel(path), child.Name)
+		}
+		if prev, dup := seen[child.Name]; dup {
+			return nil, fmt.Errorf("project: name %q is used by both %s and %s", child.Name, prev, p.rel(path))
+		}
+		seen[child.Name] = p.rel(path)
+		out = append(out, child)
+	}
+	return out, nil
+}
+
+func validName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // CoreEnabled reports whether the generic core API is exposed.

@@ -1,0 +1,7 @@
+{
+  "views": {
+    "by_tag": {
+      "map": "function (doc) { if (doc.type === 'note' && Array.isArray(doc.tags)) { doc.tags.forEach(function (t) { emit(t, null); }); } }"
+    }
+  }
+}

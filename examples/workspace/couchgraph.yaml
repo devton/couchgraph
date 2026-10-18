@@ -1,0 +1,19 @@
+# Workspace: one server, several projects. Each project keeps its own
+# couchgraph.yaml (database, schema, design docs, indexes) and is served at
+# /<name>/query, with its playground at /<name>/.
+#
+#   couchgraph serve                  # http://localhost:8080/movies/  and /notes/
+#   couchgraph sync -project notes    # one project only
+
+couchdb:            # shared connection; projects may override any field
+  url: ${COUCHDB_URL:-http://localhost:5984}
+  user: ${COUCHDB_USER:-admin}
+  password: ${COUCHDB_PASSWORD:-password}
+
+projects:
+  - ../movies       # database couchgraph_movies (set in its couchgraph.yaml)
+  - ./notes         # database defaults to the project name: "notes"
+
+server:
+  port: ${PORT:-8080}
+  playground: true

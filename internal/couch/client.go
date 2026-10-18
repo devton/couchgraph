@@ -13,7 +13,9 @@ import (
 	"github.com/devton/couchgraph/internal/config"
 )
 
-// Client wraps a Kivik client and exposes the active database.
+// Client wraps a Kivik client (one CouchDB server connection) and exposes the
+// configured database. Repositories for other databases on the same server are
+// obtained with Repository.
 type Client struct {
 	kv  *kivik.Client
 	db  *kivik.DB
@@ -45,30 +47,51 @@ func New(ctx context.Context, cfg *config.CouchDBConfig) (*Client, error) {
 	}
 	_ = version // connection verified
 
-	// Ensure system databases (_users, _replicator, _global_changes) and the target database exist.
-	dbsToEnsure := []string{"_users", "_replicator", "_global_changes", cfg.Database}
-	for _, dbName := range dbsToEnsure {
-		exists, err := kv.DBExists(ctx, dbName)
-		if err != nil {
-			return nil, fmt.Errorf("couch: cannot check database existence (%s): %w", dbName, err)
-		}
-		if !exists {
-			if err := kv.CreateDB(ctx, dbName); err != nil && kivik.HTTPStatus(err) != http.StatusPreconditionFailed {
-				return nil, fmt.Errorf("couch: cannot create database %q: %w", dbName, err)
-			}
+	c := &Client{kv: kv, cfg: cfg}
+
+	// Ensure system databases (_users, _replicator, _global_changes) and the
+	// target database (when one is configured) exist.
+	for _, dbName := range []string{"_users", "_replicator", "_global_changes"} {
+		if err := c.ensureDB(ctx, dbName); err != nil {
+			return nil, err
 		}
 	}
-
-	db := kv.DB(cfg.Database)
-
-	return &Client{
-		kv:  kv,
-		db:  db,
-		cfg: cfg,
-	}, nil
+	if cfg.Database != "" {
+		if err := c.ensureDB(ctx, cfg.Database); err != nil {
+			return nil, err
+		}
+		c.db = kv.DB(cfg.Database)
+	}
+	return c, nil
 }
 
-// DB returns the active Kivik database handle.
+func (c *Client) ensureDB(ctx context.Context, name string) error {
+	exists, err := c.kv.DBExists(ctx, name)
+	if err != nil {
+		return fmt.Errorf("couch: cannot check database existence (%s): %w", name, err)
+	}
+	if !exists {
+		if err := c.kv.CreateDB(ctx, name); err != nil && kivik.HTTPStatus(err) != http.StatusPreconditionFailed {
+			return fmt.Errorf("couch: cannot create database %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// Repository returns a repository bound to the named database on this
+// connection, creating the database if it does not exist yet.
+func (c *Client) Repository(ctx context.Context, name string) (*Repository, error) {
+	if name == "" {
+		return nil, fmt.Errorf("couch: database name must not be empty")
+	}
+	if err := c.ensureDB(ctx, name); err != nil {
+		return nil, err
+	}
+	return &Repository{client: c, db: c.kv.DB(name)}, nil
+}
+
+// DB returns the Kivik handle of the configured database (nil when the client
+// was created without one).
 func (c *Client) DB() *kivik.DB { return c.db }
 
 // Kivik returns the raw Kivik client for advanced operations.

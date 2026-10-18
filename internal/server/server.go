@@ -101,8 +101,21 @@ func Handler(cfg *config.Config, log *zap.Logger, schema graphql.ExecutableSchem
 
 // DynamicMux builds the HTTP mux using a DynamicHandler for /query.
 func DynamicMux(cfg *config.Config, log *zap.Logger, dh *DynamicHandler) http.Handler {
+	return Mux(cfg, log, []Route{{Handler: dh}})
+}
+
+// Route is one GraphQL API mounted on the server. An empty Name mounts it at
+// /query (single-project mode); otherwise at /<Name>/query, with its
+// playground at /<Name>/.
+type Route struct {
+	Name    string
+	Handler *DynamicHandler
+}
+
+// Mux builds the HTTP mux serving every route plus metrics. Playground, mode
+// and auth settings are read from cfg (the root configuration).
+func Mux(cfg *config.Config, log *zap.Logger, routes []Route) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/query", dh)
 
 	if cfg.Metrics.Enabled {
 		path := cfg.Metrics.Path
@@ -113,15 +126,27 @@ func DynamicMux(cfg *config.Config, log *zap.Logger, dh *DynamicHandler) http.Ha
 		log.Info("Prometheus metrics enabled", zap.String("path", path))
 	}
 
+	for _, r := range routes {
+		prefix := "/"
+		if r.Name != "" {
+			prefix = "/" + r.Name + "/"
+		}
+		endpoint := prefix + "query"
+		mux.Handle(endpoint, r.Handler)
+		if cfg.Server.PlaygroundEnabled {
+			mux.Handle(prefix, playground.Handler("CouchGraph "+r.Name, endpoint, playground.WithGraphiqlEnablePluginExplorer(true)))
+		}
+		log.Info("GraphQL endpoint mounted", zap.String("project", r.Name), zap.String("path", endpoint))
+		if ro := r.Handler.cfg.Server.ReadOnly; ro {
+			log.Warn("endpoint is READ-ONLY (all mutations disabled)", zap.String("path", endpoint))
+		}
+		if a := r.Handler.cfg.Auth; a.Enabled {
+			log.Info("JWT authentication enabled", zap.String("path", endpoint), zap.Bool("require_auth_for_queries", a.RequireAuth))
+		}
+	}
+
 	if cfg.Server.PlaygroundEnabled {
-		mux.Handle("/", playground.Handler("CouchGraph", "/query", playground.WithGraphiqlEnablePluginExplorer(true)))
 		log.Info("GraphQL Playground enabled", zap.String("url", fmt.Sprintf("http://localhost:%d", cfg.Server.Port)))
-	}
-	if cfg.Server.ReadOnly {
-		log.Warn("server is running in READ-ONLY mode (all mutations disabled)")
-	}
-	if cfg.Auth.Enabled {
-		log.Info("JWT authentication enabled", zap.Bool("require_auth_for_queries", cfg.Auth.RequireAuth))
 	}
 	return mux
 }

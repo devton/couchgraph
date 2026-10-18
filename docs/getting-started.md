@@ -157,7 +157,7 @@ Environment variables can be provided in `.env` or passed directly to the contai
 | `COUCHGRAPH_COUCHDB_URL` | String | `http://localhost:5984` | CouchDB base URL |
 | `COUCHGRAPH_COUCHDB_USER` | String | `admin` | CouchDB admin username |
 | `COUCHGRAPH_COUCHDB_PASSWORD` | String | `password` | CouchDB admin password |
-| `COUCHGRAPH_COUCHDB_DATABASE` | String | `couchgraph` | Active database name (auto-created if missing) |
+| `COUCHGRAPH_COUCHDB_DATABASE` | String | `couchgraph` | Optional. Database for single-database mode (auto-created if missing). Workspace projects set their own in `couchgraph.yaml` |
 | `COUCHGRAPH_SERVER_PORT` | Integer | `8080` | Port for HTTP server |
 | `COUCHGRAPH_SERVER_PLAYGROUND_ENABLED` | Boolean | `true` | Enable GraphQL Playground at `/` |
 | `COUCHGRAPH_LOG_LEVEL` | String | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`) |

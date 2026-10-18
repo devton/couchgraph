@@ -42,9 +42,21 @@ Commands:
   version      Print the version
 
 Flags (serve, validate, sync):
-  -c, -config  Path to the project file (default "couchgraph.yaml")
-  -port        Override the server port (serve only)
-  -w, -watch   Watch files and reload schema dynamically (serve only)
+  -c, -config   Path to the project file (default "couchgraph.yaml")
+  -p, -project  Only this project of a workspace
+  -port         Override the server port (serve only)
+  -w, -watch    Watch files and reload schema dynamically (serve only)
+
+Workspaces:
+  A couchgraph.yaml with a "projects" list serves several projects, each with
+  its own database, schema, design docs and indexes, at /<name>/query:
+
+    projects:
+      - ./movies        # directory holding a couchgraph.yaml (or a file path)
+      - ./notes
+
+  Root couchdb/server/auth settings are defaults for every project; a project's
+  database defaults to its name (the directory name, or "name:" in its file).
 
 Environment variables (COUCHDB_URL, COUCHDB_USER, COUCHDB_PASSWORD, PORT, ...)
 and a .env file in the working directory are honoured; values set in
@@ -84,6 +96,7 @@ func main() {
 
 type common struct {
 	configPath string
+	only       string
 	port       int
 	watch      bool
 }
@@ -93,6 +106,8 @@ func parseFlags(name string, args []string) (*common, error) {
 	c := &common{}
 	fs.StringVar(&c.configPath, "c", project.DefaultFile, "project file")
 	fs.StringVar(&c.configPath, "config", project.DefaultFile, "project file")
+	fs.StringVar(&c.only, "p", "", "only this project of a workspace")
+	fs.StringVar(&c.only, "project", "", "only this project of a workspace")
 	if name == "serve" {
 		fs.IntVar(&c.port, "port", 0, "server port")
 		fs.BoolVar(&c.watch, "w", false, "watch files and reload schema dynamically")
@@ -104,21 +119,66 @@ func parseFlags(name string, args []string) (*common, error) {
 	return c, nil
 }
 
-// load reads the env config and overlays the project file.
-func load(c *common) (*config.Config, *project.Project, error) {
+// target is one GraphQL API served by the CLI: a project with its effective
+// configuration. name is empty in single-project mode (mounted at /query).
+type target struct {
+	name string
+	cfg  *config.Config
+	p    *project.Project
+}
+
+// label prefixes CLI output lines with the project name in workspace mode.
+func (t target) label() string {
+	if t.name == "" {
+		return ""
+	}
+	return "[" + t.name + "] "
+}
+
+// load reads the env config and overlays the project file. A workspace file
+// (one listing "projects") expands into one target per project; each inherits
+// the root settings and defaults its database to the project name.
+func load(c *common) (*config.Config, *project.Project, []target, error) {
 	cfg, err := config.Load()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	p, err := project.Load(c.configPath)
+	root, err := project.Load(c.configPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	p.Apply(cfg)
+	root.Apply(cfg)
 	if c.port > 0 {
 		cfg.Server.Port = c.port
 	}
-	return cfg, p, nil
+	if !root.IsWorkspace() {
+		if c.only != "" {
+			return nil, nil, nil, fmt.Errorf("-project %q: %s is not a workspace (it has no \"projects\" list)", c.only, c.configPath)
+		}
+		return cfg, root, []target{{cfg: cfg, p: root}}, nil
+	}
+
+	children, err := root.Children()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var targets []target
+	for _, child := range children {
+		if c.only != "" && child.Name != c.only {
+			continue
+		}
+		childCfg := *cfg
+		childCfg.CouchDB.Database = child.Name
+		child.Apply(&childCfg)
+		// One HTTP server for the whole workspace.
+		childCfg.Server.Port = cfg.Server.Port
+		childCfg.Server.PlaygroundEnabled = cfg.Server.PlaygroundEnabled
+		targets = append(targets, target{name: child.Name, cfg: &childCfg, p: child})
+	}
+	if c.only != "" && len(targets) == 0 {
+		return nil, nil, nil, fmt.Errorf("-project %q: no such project in %s", c.only, c.configPath)
+	}
+	return cfg, root, targets, nil
 }
 
 func build(p *project.Project, store couch.Store) (*engine.Engine, error) {
@@ -134,6 +194,54 @@ func build(p *project.Project, store couch.Store) (*engine.Engine, error) {
 	})
 }
 
+// connector shares one CouchDB connection per server (URL + credentials)
+// across the projects of a workspace and hands out per-database repositories.
+type connector struct {
+	log     *zap.Logger
+	clients map[string]*couch.Client
+	used    map[string]string // server + database → project using it
+}
+
+func newConnector(log *zap.Logger) *connector {
+	return &connector{log: log, clients: map[string]*couch.Client{}, used: map[string]string{}}
+}
+
+func (k *connector) repo(ctx context.Context, t target) (*couch.Repository, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	cc := t.cfg.CouchDB
+	key := cc.URL + "\x00" + cc.User + "\x00" + cc.Password
+	client, ok := k.clients[key]
+	if !ok {
+		k.log.Info("connecting to CouchDB", zap.String("url", cc.URL), zap.String("user", cc.User))
+		conn := cc
+		conn.Database = "" // databases are opened per project below
+		var err error
+		if client, err = couch.New(ctx, &conn); err != nil {
+			return nil, fmt.Errorf("connect to CouchDB at %s: %w", cc.URL, err)
+		}
+		k.clients[key] = client
+	}
+	if prev, dup := k.used[key+"\x00"+cc.Database]; dup {
+		k.log.Warn("projects share the same database", zap.String("database", cc.Database), zap.String("project", t.name), zap.String("also_used_by", prev))
+	}
+	k.used[key+"\x00"+cc.Database] = t.name
+	repo, err := client.Repository(ctx, cc.Database)
+	if err != nil {
+		return nil, err
+	}
+	k.log.Info("using CouchDB database", zap.String("project", t.name), zap.String("url", cc.URL), zap.String("database", cc.Database))
+	return repo, nil
+}
+
+// mounted is a target being served.
+type mounted struct {
+	target
+	repo *couch.Repository
+	dh   *server.DynamicHandler
+}
+
 // ── serve ──────────────────────────────────────────────────────────────────
 
 func runServe(args []string) error {
@@ -141,7 +249,7 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, p, err := load(c)
+	cfg, root, targets, err := load(c)
 	if err != nil {
 		return err
 	}
@@ -151,37 +259,45 @@ func runServe(args []string) error {
 	}
 	defer log.Sync() //nolint:errcheck
 
-	repo, err := server.Connect(context.Background(), cfg, log)
-	if err != nil {
-		return err
-	}
-	if p.SyncOnStart() {
-		if err := syncProject(context.Background(), p, repo, func(file, id string, changed bool) {
-			log.Info("design doc", zap.String("id", id), zap.String("file", file), zap.Bool("updated", changed))
-		}, func(name string, changed bool) {
-			log.Info("mango index", zap.String("name", name), zap.Bool("created", changed))
-		}); err != nil {
+	conn := newConnector(log)
+	served := make([]*mounted, 0, len(targets))
+	routes := make([]server.Route, 0, len(targets))
+	for _, t := range targets {
+		repo, err := conn.repo(context.Background(), t)
+		if err != nil {
 			return err
 		}
+		if t.p.SyncOnStart() {
+			if err := syncProject(context.Background(), t.p, repo, func(file, id string, changed bool) {
+				log.Info("design doc", zap.String("project", t.name), zap.String("id", id), zap.String("file", file), zap.Bool("updated", changed))
+			}, func(name string, changed bool) {
+				log.Info("mango index", zap.String("project", t.name), zap.String("name", name), zap.Bool("created", changed))
+			}); err != nil {
+				return fmt.Errorf("%s%w", t.label(), err)
+			}
+		}
+
+		eng, err := build(t.p, repo)
+		if err != nil {
+			return fmt.Errorf("%s%w", t.label(), err)
+		}
+		log.Info("schema loaded", zap.String("project", t.name), zap.String("dir", t.p.Dir), zap.Bool("core_api", t.p.CoreEnabled()))
+
+		m := &mounted{target: t, repo: repo, dh: server.NewDynamicHandler(t.cfg, log, eng)}
+		served = append(served, m)
+		routes = append(routes, server.Route{Name: t.name, Handler: m.dh})
 	}
 
-	eng, err := build(p, repo)
-	if err != nil {
-		return err
-	}
-	log.Info("schema loaded", zap.String("project", c.configPath), zap.Bool("core_api", p.CoreEnabled()))
-
-	dh := server.NewDynamicHandler(cfg, log, eng)
 	if c.watch {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		go watchProject(ctx, c, repo, dh, log)
+		go watchProject(ctx, c, root, served, log)
 	}
 
-	return server.Run(cfg, log, server.DynamicMux(cfg, log, dh))
+	return server.Run(cfg, log, server.Mux(cfg, log, routes))
 }
 
-func watchProject(ctx context.Context, c *common, repo *couch.Repository, dh *server.DynamicHandler, log *zap.Logger) {
+func watchProject(ctx context.Context, c *common, root *project.Project, served []*mounted, log *zap.Logger) {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		log.Error("failed to initialize file watcher", zap.Error(err))
@@ -189,26 +305,26 @@ func watchProject(ctx context.Context, c *common, repo *couch.Repository, dh *se
 	}
 	defer watcher.Close()
 
-	_, p, err := load(c)
-	if err != nil {
-		log.Error("watch: failed to load project", zap.Error(err))
-		return
+	roots := []string{root.Dir}
+	for _, m := range served {
+		roots = append(roots, m.p.Dir)
 	}
-
-	dirs := map[string]bool{p.Dir: true}
-	_ = filepath.WalkDir(p.Dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			base := filepath.Base(path)
-			if strings.HasPrefix(base, ".") || base == "node_modules" || base == "scratch" {
-				return filepath.SkipDir
+	dirs := map[string]bool{}
+	for _, r := range roots {
+		_ = filepath.WalkDir(r, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
 			}
-			dirs[path] = true
-		}
-		return nil
-	})
+			if d.IsDir() {
+				base := filepath.Base(path)
+				if path != r && (strings.HasPrefix(base, ".") || base == "node_modules" || base == "scratch") {
+					return filepath.SkipDir
+				}
+				dirs[path] = true
+			}
+			return nil
+		})
+	}
 
 	for dir := range dirs {
 		if err := watcher.Add(dir); err != nil {
@@ -225,31 +341,47 @@ func watchProject(ctx context.Context, c *common, repo *couch.Repository, dh *se
 
 	reload := func() {
 		log.Info("change detected, reloading project...")
-		_, newP, err := load(c)
+		_, _, targets, err := load(c)
 		if err != nil {
 			log.Error("watch: reload project config failed", zap.Error(err))
 			return
 		}
-		if newP.SyncOnStart() {
-			if err := syncProject(context.Background(), newP, repo, func(file, id string, changed bool) {
-				if changed {
-					log.Info("design doc updated", zap.String("id", id), zap.String("file", file))
-				}
-			}, func(name string, changed bool) {
-				if changed {
-					log.Info("mango index created", zap.String("name", name))
-				}
-			}); err != nil {
-				log.Warn("watch: sync failed", zap.Error(err))
+		byName := make(map[string]target, len(targets))
+		for _, t := range targets {
+			byName[t.name] = t
+		}
+		if len(byName) != len(served) {
+			log.Warn("watch: the list of projects changed; restart the server to mount or unmount endpoints")
+		}
+		for _, m := range served {
+			t, ok := byName[m.name]
+			if !ok {
+				continue
 			}
+			if t.cfg.CouchDB != m.cfg.CouchDB {
+				log.Warn("watch: couchdb settings changed; restart the server to apply them", zap.String("project", m.name))
+			}
+			if t.p.SyncOnStart() {
+				if err := syncProject(context.Background(), t.p, m.repo, func(file, id string, changed bool) {
+					if changed {
+						log.Info("design doc updated", zap.String("project", m.name), zap.String("id", id), zap.String("file", file))
+					}
+				}, func(name string, changed bool) {
+					if changed {
+						log.Info("mango index created", zap.String("project", m.name), zap.String("name", name))
+					}
+				}); err != nil {
+					log.Warn("watch: sync failed", zap.String("project", m.name), zap.Error(err))
+				}
+			}
+			newEng, err := build(t.p, m.repo)
+			if err != nil {
+				log.Error("watch: schema build failed (keeping previous schema active)", zap.String("project", m.name), zap.Error(err))
+				continue
+			}
+			m.dh.Update(newEng)
+			log.Info("schema reloaded successfully", zap.String("project", m.name), zap.String("dir", t.p.Dir))
 		}
-		newEng, err := build(newP, repo)
-		if err != nil {
-			log.Error("watch: schema build failed (keeping previous schema active)", zap.Error(err))
-			return
-		}
-		dh.Update(newEng)
-		log.Info("schema reloaded successfully", zap.String("project", c.configPath))
 	}
 
 	for {
@@ -286,10 +418,20 @@ func runValidate(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, p, err := load(c)
+	_, _, targets, err := load(c)
 	if err != nil {
 		return err
 	}
+	for _, t := range targets {
+		if err := validateProject(t); err != nil {
+			return fmt.Errorf("%s%w", t.label(), err)
+		}
+	}
+	return nil
+}
+
+func validateProject(t target) error {
+	p := t.p
 	eng, err := build(p, nil) // resolvers are compiled, never invoked
 	if err != nil {
 		return err
@@ -334,9 +476,9 @@ func runValidate(args []string) error {
 		}
 	}
 
-	fmt.Printf("ok: %d types, %d fields, %d directive bindings, %d design docs, %d indexes\n", len(sortedTypes(schema)), fields, directives, len(docs), len(p.Indexes))
+	fmt.Printf("%sok: %d types, %d fields, %d directive bindings, %d design docs, %d indexes\n", t.label(), len(sortedTypes(schema)), fields, directives, len(docs), len(p.Indexes))
 	for _, w := range warnings {
-		fmt.Println("warning:", w)
+		fmt.Printf("%swarning: %s\n", t.label(), w)
 	}
 	return nil
 }
@@ -359,7 +501,7 @@ func runSync(args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, p, err := load(c)
+	cfg, _, targets, err := load(c)
 	if err != nil {
 		return err
 	}
@@ -367,23 +509,29 @@ func runSync(args []string) error {
 	if err != nil {
 		return err
 	}
-	repo, err := server.Connect(context.Background(), cfg, log)
-	if err != nil {
-		return err
+	conn := newConnector(log)
+	for _, t := range targets {
+		repo, err := conn.repo(context.Background(), t)
+		if err != nil {
+			return err
+		}
+		if err := syncProject(context.Background(), t.p, repo, func(file, id string, changed bool) {
+			state := "unchanged"
+			if changed {
+				state = "updated"
+			}
+			fmt.Printf("%s%-10s %s (%s)\n", t.label(), state, id, file)
+		}, func(name string, changed bool) {
+			state := "unchanged"
+			if changed {
+				state = "created"
+			}
+			fmt.Printf("%s%-10s index %s\n", t.label(), state, name)
+		}); err != nil {
+			return fmt.Errorf("%s%w", t.label(), err)
+		}
 	}
-	return syncProject(context.Background(), p, repo, func(file, id string, changed bool) {
-		state := "unchanged"
-		if changed {
-			state = "updated"
-		}
-		fmt.Printf("%-10s %s (%s)\n", state, id, file)
-	}, func(name string, changed bool) {
-		state := "unchanged"
-		if changed {
-			state = "created"
-		}
-		fmt.Printf("%-10s index %s\n", state, name)
-	})
+	return nil
 }
 
 func syncProject(ctx context.Context, p *project.Project, store couch.Store, reportDoc func(file, id string, changed bool), reportIdx func(name string, changed bool)) error {
@@ -466,7 +614,7 @@ const initConfig = `couchdb:
   url: ${COUCHDB_URL:-http://localhost:5984}
   user: ${COUCHDB_USER:-admin}
   password: ${COUCHDB_PASSWORD:-password}
-  database: ${COUCHDB_DATABASE:-notes}
+  database: notes
 
 schema:
   core: true            # also expose the generic API (document, findDocs, queryView, ...)

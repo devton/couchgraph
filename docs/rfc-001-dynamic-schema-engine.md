@@ -62,7 +62,7 @@ couchdb:
   url: ${COUCHDB_URL}
   user: ${COUCHDB_USER}
   password: ${COUCHDB_PASSWORD}
-  database: movies            # default database (optional, see multi-db roadmap)
+  database: movies            # optional; defaults to "couchgraph" (or the project name in a workspace)
 
 schema:
   core: true                  # expose the generic core API (document, findDocs, ...)
@@ -91,6 +91,27 @@ auth:
 ```
 
 Every key keeps its current environment variable fallback, so Mode 1 (env only) remains valid.
+
+### 3.2 Workspaces (several databases)
+
+A project maps to one database. A root `couchgraph.yaml` with a `projects` list serves several projects from one process:
+
+```yaml
+couchdb:                      # shared connection, defaults for every project
+  url: ${COUCHDB_URL}
+  user: ${COUCHDB_USER}
+  password: ${COUCHDB_PASSWORD}
+
+projects:
+  - ./movies                  # directory holding a couchgraph.yaml, or a file path
+  - ./notes
+```
+
+- Each project keeps its own database, schema, design docs, indexes and script resolvers, and builds its own engine. Schemas are isolated, so two projects may declare the same type or field names.
+- A project is mounted at `/<name>/query` (playground at `/<name>/`). The name is the project directory, or `name:` in its file.
+- The database is the project's `couchdb.database`, or its name. Projects on the same CouchDB server share one connection.
+- Root `couchdb`, `server` and `auth` settings are defaults. A project may override its connection, `readOnly` and `auth`. The port and playground are server-wide.
+- A file without `projects` is a single project served at `/query`, as before.
 
 ## 4. Directive Specification
 
@@ -241,6 +262,8 @@ flowchart TD
 | `couchgraph serve` | Start the server (`--watch` hot-reloads schema and JS in dev) |
 | `couchgraph validate` | Check SDL + directives, referenced views exist, Mango indexes cover `@find` selectors/sorts, JS exports exist |
 | `couchgraph sync` | Push design docs and Mango indexes to CouchDB (idempotent, compares `_rev`/content) |
+
+In a workspace, `serve`, `validate` and `sync` act on every project; `-p <name>` limits them to one.
 
 Distribution: goreleaser binaries, Homebrew tap, Docker image `ghcr.io/devton/couchgraph`.
 

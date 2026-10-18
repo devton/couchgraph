@@ -1,0 +1,11 @@
+couchdb:
+  database: couchgraph_notes
+
+schema:
+  core: true
+  paths:
+    - schema/**/*.graphqls
+
+designDocs:
+  paths:
+    - couchdb/design/*.json

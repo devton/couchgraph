@@ -65,14 +65,15 @@ type ViewResult struct {
 	Offset    int
 }
 
-// Repository provides CRUD and query operations against CouchDB.
+// Repository provides CRUD and query operations against one CouchDB database.
 type Repository struct {
 	client *Client
+	db     *kivik.DB
 }
 
-// NewRepository constructs a Repository from a connected Client.
+// NewRepository constructs a Repository for the Client's configured database.
 func NewRepository(c *Client) *Repository {
-	return &Repository{client: c}
+	return &Repository{client: c, db: c.DB()}
 }
 
 // newDocID generates a time-ordered UUIDv7 string to use as a CouchDB document ID.
@@ -88,7 +89,7 @@ func newDocID() (string, error) {
 
 // Get fetches a single document by ID and returns it as a raw map.
 func (r *Repository) Get(ctx context.Context, id string) (map[string]any, error) {
-	row := r.client.DB().Get(ctx, id)
+	row := r.db.Get(ctx, id)
 
 	var raw map[string]any
 	if err := row.ScanDoc(&raw); err != nil {
@@ -118,7 +119,7 @@ func (r *Repository) Upsert(ctx context.Context, id, rev string, data map[string
 		doc["_rev"] = rev
 	}
 
-	newRev, err := r.client.DB().Put(ctx, id, doc)
+	newRev, err := r.db.Put(ctx, id, doc)
 	if err != nil {
 		return "", "", fmt.Errorf("couch: Upsert(%q): %w", id, err)
 	}
@@ -127,7 +128,7 @@ func (r *Repository) Upsert(ctx context.Context, id, rev string, data map[string
 
 // Delete removes a document by ID and revision.
 func (r *Repository) Delete(ctx context.Context, id, rev string) (string, error) {
-	newRev, err := r.client.DB().Delete(ctx, id, rev)
+	newRev, err := r.db.Delete(ctx, id, rev)
 	if err != nil {
 		return "", fmt.Errorf("couch: Delete(%q, %q): %w", id, rev, err)
 	}
@@ -148,7 +149,7 @@ func (r *Repository) BulkGet(ctx context.Context, ids []string) ([]map[string]an
 	}
 
 	// Kivik v4: BulkGet returns *ResultSet directly (no error return).
-	rows := r.client.DB().BulkGet(ctx, docsFromIDs(ids))
+	rows := r.db.BulkGet(ctx, docsFromIDs(ids))
 	defer rows.Close()
 
 	for rows.Next() {
@@ -189,7 +190,7 @@ func (r *Repository) BulkDocs(ctx context.Context, docs []map[string]any) ([]map
 		anyDocs[i] = d
 	}
 
-	bulkResults, err := r.client.DB().BulkDocs(ctx, anyDocs)
+	bulkResults, err := r.db.BulkDocs(ctx, anyDocs)
 	if err != nil {
 		return nil, fmt.Errorf("couch: BulkDocs: %w", err)
 	}
@@ -234,7 +235,7 @@ func (r *Repository) Find(ctx context.Context, opts FindOptions) (*FindResult, e
 	}
 
 	// Kivik v4: Find returns *ResultSet (no error return).
-	rows := r.client.DB().Find(ctx, query)
+	rows := r.db.Find(ctx, query)
 	defer rows.Close()
 
 	var kivikDocs []map[string]any
@@ -296,7 +297,7 @@ func (r *Repository) QueryView(ctx context.Context, opts ViewOptions) (*ViewResu
 	}
 
 	// Kivik v4: Query returns *ResultSet directly.
-	rows := r.client.DB().Query(ctx, opts.DesignDoc, opts.ViewName, kopts...)
+	rows := r.db.Query(ctx, opts.DesignDoc, opts.ViewName, kopts...)
 	defer rows.Close()
 
 	var viewRows []ViewRow
@@ -382,7 +383,7 @@ func (r *Repository) SubscribeChanges(ctx context.Context, since string) (<-chan
 	go func() {
 		defer close(ch)
 
-		changes := r.client.DB().Changes(ctx,
+		changes := r.db.Changes(ctx,
 			kivik.Param("feed", "continuous"),
 			kivik.Param("since", since),
 			kivik.Param("include_docs", true),

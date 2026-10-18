@@ -80,10 +80,12 @@ cp .env.example .env
 COUCHDB_URL=http://localhost:5984
 COUCHDB_USER=admin
 COUCHDB_PASSWORD=password
-COUCHDB_DATABASE=couchgraph
+COUCHDB_DATABASE=couchgraph   # optional, defaults to "couchgraph"
 PORT=8080
 PLAYGROUND_ENABLED=true
 ```
+
+`COUCHDB_DATABASE` is optional. It only picks the database for `cmd/server` and for `couchgraph.yaml` files that reference it as `${COUCHDB_DATABASE}`. Leave it unset when you serve several projects as a [workspace](#several-databases-on-one-server-workspace).
 
 ### 3. Run the server
 
@@ -194,6 +196,28 @@ couchgraph sync           # push design docs and indexes (idempotent: "unchanged
 ```
 
 `couchgraph.yaml` values can reference the environment, for example `url: ${COUCHDB_URL:-http://localhost:5984}`. A `.env` file in the working directory is loaded as well. Run `couchgraph init my-api` to scaffold a new project.
+
+### Several databases on one server (workspace)
+
+A project maps to one CouchDB database. To serve several, list the project folders in a root `couchgraph.yaml`. Each project keeps its own `couchgraph.yaml`, schema, design docs, indexes and resolvers, and gets its own endpoint (see [`examples/workspace`](./examples/workspace/)):
+
+```yaml
+couchdb:            # shared connection; a project may override any field
+  url: ${COUCHDB_URL:-http://localhost:5984}
+  user: ${COUCHDB_USER:-admin}
+  password: ${COUCHDB_PASSWORD:-password}
+
+projects:
+  - ../movies       # served at /movies/query (playground at /movies/)
+  - ./notes         # served at /notes/query
+```
+
+- The endpoint name is the folder name, or `name:` in the project's file.
+- A project's database is its `couchdb.database`, or the project name when unset. `COUCHDB_DATABASE` is not needed.
+- Write the database name directly in each project's file (`database: couchgraph_movies`) instead of `${COUCHDB_DATABASE:-...}`. If several projects reference the same variable and it is set, they all resolve to the same database. The server logs a warning when that happens.
+- The root `couchdb`, `server` and `auth` settings are defaults. A project can override `readOnly` and `auth` for its own endpoint. The port and playground are server-wide.
+- `serve`, `sync` and `validate` act on every project. Pass `-p <name>` to target one.
+- A file without `projects:` works as before: one database served at `/query`.
 
 ### 4. Query
 
@@ -365,7 +389,7 @@ All settings can be configured via environment variables (e.g. in `.env` or Dock
 | `COUCHDB_URL` / `COUCHGRAPH_COUCHDB_URL` | `http://localhost:5984` | CouchDB endpoint URL |
 | `COUCHDB_USER` / `COUCHGRAPH_COUCHDB_USER` | `admin` | CouchDB BasicAuth username |
 | `COUCHDB_PASSWORD` / `COUCHGRAPH_COUCHDB_PASSWORD` | `password` | CouchDB BasicAuth password |
-| `COUCHDB_DATABASE` / `COUCHGRAPH_COUCHDB_DATABASE` | `couchgraph` | Default CouchDB database |
+| `COUCHDB_DATABASE` / `COUCHGRAPH_COUCHDB_DATABASE` | `couchgraph` | Optional. Database for single-database mode. Ignored by workspace projects unless their `couchgraph.yaml` references it |
 | `PORT` / `COUCHGRAPH_SERVER_PORT` | `8080` | Server HTTP port |
 | `READ_ONLY` / `MUTATIONS_ENABLED` | `false` | Disable all GraphQL mutations globally |
 | `AUTH_ENABLED` / `COUCHGRAPH_AUTH_ENABLED` | `false` | Enable JWT Bearer token authentication |
@@ -440,6 +464,7 @@ couchgraph/
 │       └── scalar/map.go               # Custom Map JSON scalar
 ├── examples/
 │   ├── movies/                         # CLI project: couchgraph.yaml + schema/ + couchdb/design/
+│   ├── workspace/                      # several projects (databases) served by one server
 │   └── movies_queries.graphql          # Query examples for the generic API
 ├── .github/workflows/ci.yml            # Tests + cross-platform builds + releases
 ├── docs/                               # Guides & Architecture runbooks
@@ -481,7 +506,8 @@ Every push and pull request runs [CI](./.github/workflows/ci.yml): `go mod tidy`
 - [x] Real-time GraphQL Subscriptions via CouchDB `_changes` feed (WebSockets)
 - [x] Prometheus metrics endpoint (`/metrics`)
 - [ ] Full-Text Search Integration (CouchDB Nouveau / Lucene `_nouveau` & Mango `$text` operator)
-- [ ] Multi-database support: optional `COUCHDB_DATABASE` (default only), per-request database via `db` argument on generic operations, `COUCHDB_ALLOWED_DATABASES` allowlist with system databases (`_*`) always blocked, and DataLoader keyed by `db + id`
+- [x] Multi-database workspaces: one server, several `couchgraph.yaml` projects, each with its own database, schema and design docs at `/<name>/query`
+- [ ] Per-request database: optional `COUCHDB_DATABASE` (default only), per-request database via `db` argument on generic operations, `COUCHDB_ALLOWED_DATABASES` allowlist with system databases (`_*`) always blocked, and DataLoader keyed by `db + id`
 - [x] Standalone config-driven mode: dynamic schema engine + SDL directives (`@collection`, `@field`, `@get`, `@find`, `@view`, `@belongsTo`, `@hasMany`, `@create`, `@update`, `@delete`) via `couchgraph.yaml` ([RFC-001](./docs/rfc-001-dynamic-schema-engine.md))
 - [x] CLI: `couchgraph init`, `serve --watch` (live hot reload), `validate`, `sync` (design docs & Mango indexes)
 - [x] CI: tests (race) + cross-platform binaries (linux/darwin/windows, amd64/arm64), GitHub Releases on `v*` tags
