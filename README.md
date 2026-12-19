@@ -1,16 +1,82 @@
 <p align="center">
-  <img src="./assets/couchgraph-banner.jpg" alt="CouchGraph — GraphQL API layer for CouchDB" width="640" />
+  <a href="https://couchgraph.com"><img src="./assets/couchgraph-banner.jpg" alt="CouchGraph: your documents, one graph" width="100%" /></a>
 </p>
 
-# CouchGraph
+<h1 align="center">CouchGraph</h1>
 
-[![CI](https://github.com/devton/couchgraph/actions/workflows/ci.yml/badge.svg)](https://github.com/devton/couchgraph/actions/workflows/ci.yml)
+<p align="center">
+  <b>Your CouchDB documents, as one graph people and AI agents can read.</b><br/>
+  Open source GraphQL layer for CouchDB, written in Go.
+</p>
 
-> High-performance, schema-first GraphQL API layer for CouchDB, written in Go.
+<p align="center">
+  <a href="https://couchgraph.com"><b>Website</b></a> ·
+  <a href="https://couchgraph.com/docs/">Docs</a> ·
+  <a href="https://couchgraph.com/docs/get-started/">Get started</a> ·
+  <a href="https://couchgraph.com/docs/#reference">Reference</a> ·
+  <a href="https://couchgraph.com/llms.txt">llms.txt</a>
+</p>
 
-CouchGraph exposes CouchDB through a modern GraphQL API — eliminating REST boilerplate and N+1 query bottlenecks. Query documents by UUIDv7 ID, run [Mango](https://docs.couchdb.org/en/stable/api/database/find.html) selectors, execute MapReduce views with built-in reduce aggregations (`_count`, `_stats`, `_sum`), and cross documents with nested 1:1 and 1:N relational modeling.
+<p align="center">
+  <a href="https://github.com/devton/couchgraph/actions/workflows/ci.yml"><img src="https://github.com/devton/couchgraph/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/license-MIT-f26b3a" alt="MIT license" />
+  <img src="https://img.shields.io/badge/Go-1.26-00ADD8" alt="Go 1.26" />
+  <img src="https://img.shields.io/badge/CouchDB-3.x-e42528" alt="CouchDB 3.x" />
+</p>
 
-You don't need to know Go to use it. The [`couchgraph` CLI](#standalone-cli-a-typed-api-without-writing-go) turns a GraphQL schema annotated with directives into a running API.
+---
+
+Keep every record as the JSON it came in. CouchGraph reads those documents as **one typed, read-only GraphQL graph**, so your applications and your AI agents can find out what exists, follow how things connect and answer in one round trip.
+
+CouchDB stays the only source of truth: CouchGraph keeps no data of its own. It batches lookups through `_bulk_get`, exposes [Mango](https://docs.couchdb.org/en/stable/api/database/find.html) selectors and MapReduce views (with `_count`, `_stats`, `_sum` reductions), streams `_changes` as live subscriptions, and guards every request with JWT and read-only mode.
+
+You don't need to know Go to use it. The [`couchgraph` CLI](#standalone-cli-a-typed-api-without-writing-go) turns a GraphQL schema annotated with directives into a running API:
+
+```sh
+go install github.com/devton/couchgraph/cmd/couchgraph@latest
+couchgraph init store && cd store
+couchgraph validate
+couchgraph serve -w
+```
+
+> New here? The [interactive docs](https://couchgraph.com/docs/) walk through it step by step, with a playground that runs queries on demo data right in the page.
+
+---
+
+## Why a graph, and why for agents
+
+An agent pointed at raw CouchDB reads loose documents and guesses. Pointed at CouchGraph, it reads a map:
+
+| The reader wants to | CouchDB alone | CouchGraph |
+| --- | --- | --- |
+| Find out what exists | read loose documents and guess the fields | read the schema: types, fields and links, with descriptions |
+| Follow a link | take the `customer_ref` and ask for another document | ask for the `customer` field |
+| List the children | know the view's name and build the key | ask for the `orders` field |
+| Round trips | one per document | one per question, lookups batched per level |
+| Write by accident | the same HTTP that reads also writes | every mutation refused in read-only mode |
+| Know who asked | database users and roles | a JWT per request, roles and owner scoping |
+
+```graphql
+{
+  order(id: "order:o_7") {
+    status
+    customer { name address { city } }
+    payments { status amount }
+    shipments { status }
+  }
+}
+```
+
+One question, one round trip: the customer, address, payments and shipments come back through batched `_bulk_get` calls and views keyed by the order.
+
+The same records can be read many ways (an order and everything around it, a customer and their orders, the open work, counts per status, a timeline), and it is always a graph: nodes are documents, edges are the links between them. See [Many views of the same records](https://couchgraph.com/docs/views/) and [A knowledge base for agents](https://couchgraph.com/docs/agents/).
+
+### Use cases
+
+- **Knowledge base for agents**: agents read customers, orders, tickets and notes through one schema that explains itself, with read-only mode and a token on every read.
+- **Operational data hub**: collectors pull from APIs, CRMs and ledgers into CouchDB as raw JSON; every consumer gets the same typed view, with no migration when a source adds a field.
+- **Multi-tenant apps**: tokens carry the user, documents carry an owner, selectors and view keys filter by it ([guide](./docs/auth-and-user-scoped-documents.md)).
+- **Live internal tools**: a `docChanges` subscription streams inserts, updates and deletions as they happen.
 
 ---
 
@@ -45,6 +111,8 @@ You don't need to know Go to use it. The [`couchgraph` CLI](#standalone-cli-a-ty
 ---
 
 ## Documentation & Guides
+
+The full documentation lives at **[couchgraph.com/docs](https://couchgraph.com/docs/)**, in English and Portuguese, with live components beside the text. Every page also answers in Markdown (`Accept: text/markdown`) for agents, and [llms.txt](https://couchgraph.com/llms.txt) indexes it all. The design documents below are also published there under [Reference](https://couchgraph.com/docs/#reference).
 
 - [Getting Started Guide](./docs/getting-started.md) — Local setup, environment config, and quickstart.
 - [GraphQL API Reference](./docs/graphql-api.md) — Detailed reference for all queries, mutations, subscriptions, security guards, and metrics.
@@ -520,4 +588,6 @@ Every push and pull request runs [CI](./.github/workflows/ci.yml): `go mod tidy`
 
 ## License
 
-MIT
+MIT. CouchDB is a trademark of the Apache Software Foundation; CouchGraph is not affiliated with it.
+
+<p align="center"><a href="https://couchgraph.com">couchgraph.com</a> · the story behind it: <a href="https://tonlandia.guara.me/en/concepts/couchgraph.html">CouchGraph on Tonlândia</a></p>
