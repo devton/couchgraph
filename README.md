@@ -106,7 +106,7 @@ The same records can be read many ways (an order and everything around it, a cus
 - **Cursor Pagination** — native CouchDB bookmark pagination without `OFFSET` performance traps.
 - **Full CRUD & Bulk Writes** — single `upsertDoc`/`deleteDoc` and atomic `bulkDocs` (`_bulk_docs`).
 - **UUIDv7 Primary Keys** — time-ordered, sortable document identifiers generated automatically (`uuid.NewV7()`).
-- **Docker & Dokploy Ready** — ultra-lightweight distroless container image (< 15 MB), plus an Alpine variant (`-alpine` tags) for hosts that need a shell in the image.
+- **Docker & Dokploy Ready** — ultra-lightweight distroless container image (< 15 MB), plus an Alpine variant (`-alpine` tags) for hosts that need a shell in the image; with no command and no `couchgraph.yaml` it runs `couchgraph-server` from environment variables alone (core API at `/query`).
 
 ---
 
