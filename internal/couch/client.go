@@ -51,8 +51,10 @@ func New(ctx context.Context, cfg *config.CouchDBConfig) (*Client, error) {
 
 	// Ensure system databases (_users, _replicator, _global_changes) and the
 	// target database (when one is configured) exist.
+	// A database member that is not a server admin (a managed CouchDB's app user) may not look at them: that is
+	// not an error, the server's admin keeps them.
 	for _, dbName := range []string{"_users", "_replicator", "_global_changes"} {
-		if err := c.ensureDB(ctx, dbName); err != nil {
+		if err := c.ensureDB(ctx, dbName); err != nil && !notAdmin(err) {
 			return nil, err
 		}
 	}
@@ -101,4 +103,10 @@ func (c *Client) Kivik() *kivik.Client { return c.kv }
 // (e.g. _bulk_get) that Kivik does not yet expose via its high-level API.
 func (c *Client) HTTPClient() *http.Client {
 	return &http.Client{}
+}
+
+// notAdmin reports whether err is CouchDB refusing a server-admin-only request (401 or 403).
+func notAdmin(err error) bool {
+	st := kivik.HTTPStatus(err)
+	return st == http.StatusUnauthorized || st == http.StatusForbidden
 }
